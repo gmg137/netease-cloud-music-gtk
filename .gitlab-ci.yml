@@ -1,0 +1,21 @@
+# USTC GitLab CI（与 GitHub Actions .github/workflows/meson.yml 对齐，只做本机构建验证）
+# 宿主已装 gtk4 / libadwaita / gstreamer / webkitgtk-6.0 / openssl，直接 meson+ninja，不打 AppImage。
+stages: [build]
+
+default:
+  interruptible: true
+
+before_script:
+  - export PATH="$HOME/.cargo/bin:$HOME/bin:$PATH"
+
+build:
+  stage: build
+  timeout: 40m
+  script:
+    - meson setup _build --buildtype=release --prefix=/usr
+    - ninja -C _build
+  artifacts:
+    when: on_failure
+    expire_in: 1 week
+    paths:
+      - _build/meson-logs/

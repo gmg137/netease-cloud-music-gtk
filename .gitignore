@@ -3,3 +3,6 @@
 **/*.rs.bk
 /src/config.rs
 /Cargo.lock
+
+# fabric 运行态缓存（会话拓扑，机器相关）
+.pi/fabric/
