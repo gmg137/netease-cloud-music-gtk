@@ -557,3 +557,89 @@ impl std::fmt::Display for LoopsState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ncm_api::{SongCopyright, SongQualityState};
+
+    fn song(id: u64) -> SongInfo {
+        SongInfo {
+            id,
+            name: format!("song {id}"),
+            singer: String::new(),
+            album: String::new(),
+            album_id: 0,
+            pic_url: String::new(),
+            duration: 0,
+            song_url: String::new(),
+            quality: SongQualityState {
+                available: Vec::new(),
+                selected: None,
+                actual: None,
+            },
+            copyright: SongCopyright::Free,
+        }
+    }
+
+    fn playlist(len: u64, loops: LoopsState) -> PlayList {
+        let mut playlist = PlayList::new();
+        playlist.add_list((1..=len).map(song).collect());
+        playlist.set_loops(loops);
+        playlist
+    }
+
+    // 按播放顺序走完整个队列，只有最后一首需要追加
+    fn assert_extends_only_at_end(playlist: &mut PlayList) {
+        let len = playlist.len();
+        for step in 1..len {
+            assert!(!playlist.needs_fm_extend(), "extended early at song {step}");
+            playlist.next_song();
+        }
+        assert!(playlist.needs_fm_extend());
+    }
+
+    #[test]
+    fn empty_playlist_never_extends() {
+        assert!(!PlayList::new().needs_fm_extend());
+    }
+
+    #[test]
+    fn extends_only_on_last_song_in_list_order() {
+        assert_extends_only_at_end(&mut playlist(5, LoopsState::None));
+        assert_extends_only_at_end(&mut playlist(5, LoopsState::Playlist));
+    }
+
+    #[test]
+    fn extends_only_on_last_song_in_shuffle_order() {
+        for seed in 0..20 {
+            fastrand::seed(seed);
+            assert_extends_only_at_end(&mut playlist(5, LoopsState::Shuffle));
+        }
+    }
+
+    #[test]
+    fn single_song_repeat_does_not_extend() {
+        assert!(!playlist(1, LoopsState::Track).needs_fm_extend());
+    }
+
+    #[test]
+    fn append_skips_songs_already_queued() {
+        let mut playlist = playlist(3, LoopsState::None);
+        let appended = playlist.append_list(vec![song(3), song(4)]);
+        assert_eq!(appended, vec![song(4)]);
+        assert_eq!(playlist.len(), 4);
+        assert!(playlist.append_list(vec![song(1)]).is_empty());
+    }
+
+    #[test]
+    fn appended_songs_play_next_after_the_last_one() {
+        for loops in [LoopsState::None, LoopsState::Playlist, LoopsState::Shuffle] {
+            let mut playlist = playlist(3, loops);
+            assert_extends_only_at_end(&mut playlist);
+            playlist.append_list(vec![song(4)]);
+            assert!(!playlist.needs_fm_extend());
+            assert_eq!(playlist.next_song(), Some(&song(4)));
+        }
+    }
+}
