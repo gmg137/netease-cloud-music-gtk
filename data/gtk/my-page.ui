@@ -18,7 +18,8 @@
                         <property name="halign">fill</property>
                         <property name="valign">start</property>
                         <property name="orientation">horizontal</property>
-                        <property name="spacing">58</property>
+                        <property name="spacing">12</property>
+                        <property name="homogeneous">true</property>
                         <child>
                             <object class="GtkBox">
                                 <property name="orientation">vertical</property>
@@ -36,9 +37,11 @@
                                 </child>
                                 <child>
                                     <object class="GtkLabel">
-                                        <property name="halign">start</property>
-                                        <property name="valign">center</property>
-                                        <property name="margin-start">9</property>
+                                        <property name="halign">center</property>
+                                        <property name="justify">center</property>
+                                        <property name="wrap">true</property>
+                                        <property name="max-width-chars">12</property>
+                                        <property name="margin-top">6</property>
                                         <property name="label" translatable="yes">Daily Recommendation</property>
                                         <attributes>
                                             <attribute name="size" value="15000" />
@@ -63,10 +66,41 @@
                                 </child>
                                 <child>
                                     <object class="GtkLabel">
-                                        <property name="halign">start</property>
-                                        <property name="valign">center</property>
-                                        <property name="margin-start">9</property>
+                                        <property name="halign">center</property>
+                                        <property name="justify">center</property>
+                                        <property name="wrap">true</property>
+                                        <property name="max-width-chars">12</property>
+                                        <property name="margin-top">6</property>
                                         <property name="label" translatable="yes">Favorite Songs</property>
+                                        <attributes>
+                                            <attribute name="size" value="15000" />
+                                        </attributes>
+                                    </object>
+                                </child>
+                            </object>
+                        </child>
+                        <child>
+                            <object class="GtkBox">
+                                <property name="orientation">vertical</property>
+                                <child>
+                                    <object class="AdwAvatar">
+                                        <property name="icon-name">media-playlist-repeat-symbolic</property>
+                                        <property name="size">100</property>
+                                        <child>
+                                            <object class="GtkGestureClick">
+                                                <signal name="pressed" handler="fm_cb" swapped="true" />
+                                            </object>
+                                        </child>
+                                    </object>
+                                </child>
+                                <child>
+                                    <object class="GtkLabel">
+                                        <property name="halign">center</property>
+                                        <property name="justify">center</property>
+                                        <property name="wrap">true</property>
+                                        <property name="max-width-chars">12</property>
+                                        <property name="margin-top">6</property>
+                                        <property name="label" translatable="yes">Personal FM</property>
                                         <attributes>
                                             <attribute name="size" value="15000" />
                                         </attributes>
@@ -90,9 +124,11 @@
                                 </child>
                                 <child>
                                     <object class="GtkLabel">
-                                        <property name="halign">start</property>
-                                        <property name="valign">center</property>
-                                        <property name="margin-start">9</property>
+                                        <property name="halign">center</property>
+                                        <property name="justify">center</property>
+                                        <property name="wrap">true</property>
+                                        <property name="max-width-chars">12</property>
+                                        <property name="margin-top">6</property>
                                         <property name="label" translatable="yes">My Radio</property>
                                         <attributes>
                                             <attribute name="size" value="15000" />
@@ -117,9 +153,11 @@
                                 </child>
                                 <child>
                                     <object class="GtkLabel">
-                                        <property name="halign">start</property>
-                                        <property name="valign">center</property>
-                                        <property name="margin-start">9</property>
+                                        <property name="halign">center</property>
+                                        <property name="justify">center</property>
+                                        <property name="wrap">true</property>
+                                        <property name="max-width-chars">12</property>
+                                        <property name="margin-top">6</property>
                                         <property name="label" translatable="yes">Cloud Music</property>
                                         <attributes>
                                             <attribute name="size" value="15000" />
@@ -144,9 +182,11 @@
                                 </child>
                                 <child>
                                     <object class="GtkLabel">
-                                        <property name="halign">start</property>
-                                        <property name="valign">center</property>
-                                        <property name="margin-start">9</property>
+                                        <property name="halign">center</property>
+                                        <property name="justify">center</property>
+                                        <property name="wrap">true</property>
+                                        <property name="max-width-chars">12</property>
+                                        <property name="margin-top">6</property>
                                         <property name="label" translatable="yes">Favorite Album</property>
                                         <attributes>
                                             <attribute name="size" value="15000" />
@@ -171,9 +211,11 @@
                                 </child>
                                 <child>
                                     <object class="GtkLabel">
-                                        <property name="halign">start</property>
-                                        <property name="valign">center</property>
-                                        <property name="margin-start">9</property>
+                                        <property name="halign">center</property>
+                                        <property name="justify">center</property>
+                                        <property name="wrap">true</property>
+                                        <property name="max-width-chars">12</property>
+                                        <property name="margin-top">6</property>
                                         <property name="label" translatable="yes">Favorite Song List</property>
                                         <attributes>
                                             <attribute name="size" value="15000" />
@@ -200,16 +242,12 @@
                         <property name="orientation">horizontal</property>
                         <child>
                             <object class="GtkImage">
-                                <property name="halign">start</property>
                                 <property name="valign">center</property>
                                 <property name="icon-name">media-optical-cd-audio-symbolic</property>
                             </object>
                         </child>
                         <child>
                             <object class="GtkLabel">
-                                <property name="halign">start</property>
-                                <property name="valign">center</property>
-                                <property name="margin-start">9</property>
                                 <property name="label" translatable="yes">Recommended Song List</property>
                                 <attributes>
                                     <attribute name="size" value="15000" />
