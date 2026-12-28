@@ -48,6 +48,13 @@ pub(crate) static FM_ACTIVE: Lazy<Mutex<bool>> = Lazy::new(|| Mutex::new(false))
 // 私人FM：是否正在追加歌曲（防止重复请求）
 static FM_FETCHING: Lazy<Mutex<bool>> = Lazy::new(|| Mutex::new(false));
 
+// 私人FM：正在首次加载（用户改选其他歌曲时置回 false，放弃本次加载）
+pub(crate) static FM_STARTING: Lazy<Mutex<bool>> = Lazy::new(|| Mutex::new(false));
+
+// 私人FM接口偶尔失败或返回空列表：最多尝试次数和重试间隔（秒）
+const FM_ATTEMPTS: u32 = 3;
+const FM_RETRY_SECONDS: u32 = 1;
+
 // 心动模式开启状态，true 表示已开启，再次点击则关闭
 pub(crate) static HEARTBEAT_ACTIVE: Lazy<Mutex<bool>> = Lazy::new(|| Mutex::new(false));
 
@@ -1302,6 +1309,11 @@ impl NeteaseCloudMusicGtk4Application {
                 });
             }
             Action::StartFm => {
+                if window.get_uid() != 0
+                    && std::mem::replace(&mut *FM_STARTING.lock().unwrap(), true)
+                {
+                    return glib::ControlFlow::Continue;
+                }
                 let sender = imp.sender.clone();
                 MAINCONTEXT.spawn_local_with_priority(Priority::DEFAULT_IDLE, async move {
                     if window.get_uid() == 0 {
@@ -1311,21 +1323,31 @@ impl NeteaseCloudMusicGtk4Application {
                             .unwrap();
                         return;
                     }
-                    match ncmapi.client.personal_fm().await {
-                        Ok(list) if !list.is_empty() => {
-                            window.add_playlist(list, true);
-                            *HEARTBEAT_ACTIVE.lock().unwrap() = false;
-                            window.set_heartbeat_active(false);
-                            *FM_ACTIVE.lock().unwrap() = true;
+                    for attempt in 0..FM_ATTEMPTS {
+                        if attempt > 0 {
+                            glib::timeout_future_seconds(FM_RETRY_SECONDS).await;
                         }
-                        res => {
-                            error!("获取私人FM失败: {:?}", res);
-                            sender
-                                .send(Action::AddToast(gettext("Failed to get Personal FM!")))
-                                .await
-                                .unwrap();
+                        let res = ncmapi.client.personal_fm().await;
+                        // 等待期间用户可能已改选其他歌曲
+                        if !*FM_STARTING.lock().unwrap() {
+                            return;
+                        }
+                        match res {
+                            Ok(list) if !list.is_empty() => {
+                                window.add_playlist(list, true);
+                                *HEARTBEAT_ACTIVE.lock().unwrap() = false;
+                                window.set_heartbeat_active(false);
+                                *FM_ACTIVE.lock().unwrap() = true;
+                                return;
+                            }
+                            res => error!("获取私人FM失败: {:?}", res),
                         }
                     }
+                    *FM_STARTING.lock().unwrap() = false;
+                    sender
+                        .send(Action::AddToast(gettext("Failed to get Personal FM!")))
+                        .await
+                        .unwrap();
                 });
             }
             Action::FmExtend => {
@@ -1336,7 +1358,10 @@ impl NeteaseCloudMusicGtk4Application {
                 let sender = imp.sender.clone();
                 MAINCONTEXT.spawn_local_with_priority(Priority::DEFAULT_IDLE, async move {
                     // 返回的歌曲可能全部重复或不可播放，最多尝试 3 次
-                    for _ in 0..3 {
+                    for attempt in 0..FM_ATTEMPTS {
+                        if attempt > 0 {
+                            glib::timeout_future_seconds(FM_RETRY_SECONDS).await;
+                        }
                         match ncmapi.client.personal_fm().await {
                             Ok(mut list) => {
                                 // 请求期间用户可能已换歌单

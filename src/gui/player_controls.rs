@@ -19,7 +19,7 @@ use ncm_api::{SongInfo, SongList};
 use once_cell::sync::*;
 
 use crate::{
-    application::{Action, FM_ACTIVE, HEARTBEAT_ACTIVE, HeartbeatExtendMode},
+    application::{Action, FM_ACTIVE, FM_STARTING, HEARTBEAT_ACTIVE, HeartbeatExtendMode},
     audio::*,
     model::ImageDownloadImpl,
     path::CACHE,
@@ -563,6 +563,7 @@ impl PlayerControls {
     pub fn add_song(&self, song: SongInfo) {
         // 用户选择了其他歌曲，退出私人FM
         *FM_ACTIVE.lock().unwrap() = false;
+        *FM_STARTING.lock().unwrap() = false;
         if let Ok(mut playlist) = self.imp().playlist.lock() {
             playlist.add_song(song);
         }
@@ -590,6 +591,7 @@ impl PlayerControls {
     pub fn add_list(&self, list: Vec<SongInfo>) {
         // 用户选择了其他歌曲，退出私人FM
         *FM_ACTIVE.lock().unwrap() = false;
+        *FM_STARTING.lock().unwrap() = false;
         let settings = self.settings();
         let not_ignore_grey = settings.get("not-ignore-grey");
         let list: Vec<SongInfo> = if not_ignore_grey {
