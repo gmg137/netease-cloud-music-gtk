@@ -42,6 +42,12 @@ pub type ActionCallback<Targ = ()> = Arc<dyn ActionCallbackTr<Targ>>;
 
 // uid -> 我喜欢的音乐歌单 id 缓存，避免每次点击心动模式都重新拉取歌单
 static FAVORITE_PLAYLIST_ID: Lazy<Mutex<Option<(u64, u64)>>> = Lazy::new(|| Mutex::new(None));
+// 私人FM：队列播完时自动追加
+pub(crate) static FM_ACTIVE: Lazy<Mutex<bool>> = Lazy::new(|| Mutex::new(false));
+
+// 私人FM：是否正在追加歌曲（防止重复请求）
+static FM_FETCHING: Lazy<Mutex<bool>> = Lazy::new(|| Mutex::new(false));
+
 // 心动模式开启状态，true 表示已开启，再次点击则关闭
 pub(crate) static HEARTBEAT_ACTIVE: Lazy<Mutex<bool>> = Lazy::new(|| Mutex::new(false));
 
@@ -104,6 +110,10 @@ pub enum Action {
     Moved(SongInfo),
     // 心动模式播放完时扩展推荐（参考歌曲，追加来源）
     HeartbeatExtend(SongInfo, HeartbeatExtendMode),
+
+    // personal FM
+    StartFm,
+    FmExtend,
 
     // play
     AddPlay(SongInfo),
@@ -1289,6 +1299,67 @@ impl NeteaseCloudMusicGtk4Application {
                                 .unwrap();
                         }
                     }
+                });
+            }
+            Action::StartFm => {
+                let sender = imp.sender.clone();
+                MAINCONTEXT.spawn_local_with_priority(Priority::DEFAULT_IDLE, async move {
+                    if window.get_uid() == 0 {
+                        sender
+                            .send(Action::AddToast(gettext("Please log in first!")))
+                            .await
+                            .unwrap();
+                        return;
+                    }
+                    match ncmapi.client.personal_fm().await {
+                        Ok(list) if !list.is_empty() => {
+                            window.add_playlist(list, true);
+                            *HEARTBEAT_ACTIVE.lock().unwrap() = false;
+                            window.set_heartbeat_active(false);
+                            *FM_ACTIVE.lock().unwrap() = true;
+                        }
+                        res => {
+                            error!("获取私人FM失败: {:?}", res);
+                            sender
+                                .send(Action::AddToast(gettext("Failed to get Personal FM!")))
+                                .await
+                                .unwrap();
+                        }
+                    }
+                });
+            }
+            Action::FmExtend => {
+                if std::mem::replace(&mut *FM_FETCHING.lock().unwrap(), true) {
+                    return glib::ControlFlow::Continue;
+                }
+                debug!("私人FM：开始追加歌曲");
+                let sender = imp.sender.clone();
+                MAINCONTEXT.spawn_local_with_priority(Priority::DEFAULT_IDLE, async move {
+                    // 返回的歌曲可能全部重复或不可播放，最多尝试 3 次
+                    for _ in 0..3 {
+                        match ncmapi.client.personal_fm().await {
+                            Ok(mut list) => {
+                                // 请求期间用户可能已换歌单
+                                if !*FM_ACTIVE.lock().unwrap() {
+                                    *FM_FETCHING.lock().unwrap() = false;
+                                    return;
+                                }
+                                let appended = window.append_playlist(&mut list);
+                                debug!("私人FM：追加 {} 首", appended.len());
+                                if !appended.is_empty() {
+                                    *FM_FETCHING.lock().unwrap() = false;
+                                    window.play_next();
+                                    return;
+                                }
+                            }
+                            Err(err) => error!("获取私人FM失败: {:?}", err),
+                        }
+                    }
+                    *FM_FETCHING.lock().unwrap() = false;
+                    sender
+                        .send(Action::AddToast(gettext("Failed to get Personal FM!")))
+                        .await
+                        .unwrap();
                 });
             }
             Action::ToMyPageHeartbeat => {

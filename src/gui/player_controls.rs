@@ -19,7 +19,7 @@ use ncm_api::{SongInfo, SongList};
 use once_cell::sync::*;
 
 use crate::{
-    application::{Action, HEARTBEAT_ACTIVE, HeartbeatExtendMode},
+    application::{Action, FM_ACTIVE, HEARTBEAT_ACTIVE, HeartbeatExtendMode},
     audio::*,
     model::ImageDownloadImpl,
     path::CACHE,
@@ -561,6 +561,8 @@ impl PlayerControls {
     }
 
     pub fn add_song(&self, song: SongInfo) {
+        // 用户选择了其他歌曲，退出私人FM
+        *FM_ACTIVE.lock().unwrap() = false;
         if let Ok(mut playlist) = self.imp().playlist.lock() {
             playlist.add_song(song);
         }
@@ -586,6 +588,8 @@ impl PlayerControls {
     }
 
     pub fn add_list(&self, list: Vec<SongInfo>) {
+        // 用户选择了其他歌曲，退出私人FM
+        *FM_ACTIVE.lock().unwrap() = false;
         let settings = self.settings();
         let not_ignore_grey = settings.get("not-ignore-grey");
         let list: Vec<SongInfo> = if not_ignore_grey {
@@ -1186,6 +1190,12 @@ mod imp {
             } else {
                 (LoopsState::None, 0, 0)
             };
+            // 私人FM播到最后一首：追加后继续（单曲循环除外）
+            let needs_fm_extend = self.playlist.lock().is_ok_and(|p| p.needs_fm_extend());
+            if *FM_ACTIVE.lock().unwrap() && needs_fm_extend {
+                sender.send_blocking(Action::FmExtend).unwrap();
+                return;
+            }
             // 心动模式 + 列表循环播到最后一首：不回绕，追加新的心动歌曲后继续播放
             if *HEARTBEAT_ACTIVE.lock().unwrap()
                 && loops == LoopsState::Playlist

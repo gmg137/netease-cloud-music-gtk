@@ -392,6 +392,12 @@ impl PlayList {
         }
     }
 
+    // 私人FM是否需要追加歌曲：当前歌曲是播放顺序中的最后一首（单曲循环除外）。
+    // 随机模式下 get_position() 返回原始列表中的索引，不能用于此判断
+    pub fn needs_fm_extend(&self) -> bool {
+        self.loops != LoopsState::Track && !self.is_empty() && self.position + 1 == self.len()
+    }
+
     // 查询下一曲
     pub fn get_next_song(&mut self) -> Option<&SongInfo> {
         match self.loops {

@@ -84,6 +84,35 @@
                                 <property name="orientation">vertical</property>
                                 <child>
                                     <object class="AdwAvatar">
+                                        <property name="icon-name">media-playlist-repeat-symbolic</property>
+                                        <property name="size">100</property>
+                                        <child>
+                                            <object class="GtkGestureClick">
+                                                <signal name="pressed" handler="fm_cb" swapped="true" />
+                                            </object>
+                                        </child>
+                                    </object>
+                                </child>
+                                <child>
+                                    <object class="GtkLabel">
+                                        <property name="halign">center</property>
+                                        <property name="justify">center</property>
+                                        <property name="wrap">true</property>
+                                        <property name="max-width-chars">12</property>
+                                        <property name="margin-top">6</property>
+                                        <property name="label" translatable="yes">Personal FM</property>
+                                        <attributes>
+                                            <attribute name="size" value="15000" />
+                                        </attributes>
+                                    </object>
+                                </child>
+                            </object>
+                        </child>
+                        <child>
+                            <object class="GtkBox">
+                                <property name="orientation">vertical</property>
+                                <child>
+                                    <object class="AdwAvatar">
                                         <property name="icon-name">audio-headphones-symbolic</property>
                                         <property name="size">100</property>
                                         <child>

@@ -110,6 +110,12 @@ mod imp {
         }
 
         #[template_callback]
+        fn fm_cb(&self) {
+            let sender = self.sender.get().unwrap();
+            sender.send_blocking(Action::StartFm).unwrap();
+        }
+
+        #[template_callback]
         fn radio_cb(&self) {
             let sender = self.sender.get().unwrap();
             sender.send_blocking(Action::ToMyPageRadio).unwrap();

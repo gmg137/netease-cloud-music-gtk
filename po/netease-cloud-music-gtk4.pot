@@ -587,3 +587,12 @@ msgstr ""
 #: src/gui/songlist_page.rs
 msgid "Switch to newest first"
 msgstr ""
+
+msgid "Personal FM"
+msgstr ""
+
+msgid "Please log in first!"
+msgstr ""
+
+msgid "Failed to get Personal FM!"
+msgstr ""
