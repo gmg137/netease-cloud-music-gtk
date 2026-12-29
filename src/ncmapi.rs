@@ -208,34 +208,15 @@ impl NcmClient {
         // 翻译歌词文件位置
         let mut tlyric_path = LYRICS.clone();
         tlyric_path.push(format!("{}.tlrc", si.id));
-        // 替换歌词时间
-        let re = regex::Regex::new(r"\[\d+:\d+.\d+\]").unwrap();
         // 修正不正常的时间戳 [00:11:22]
         let re_abnormal_ts = regex::Regex::new(r"^\[(\d+):(\d+):(\d+)\]").unwrap();
         if !lyric_path.exists() {
             if let Ok(lyr) = self.client.song_lyric(si.id).await {
                 debug!("歌词: {:?}", lyr);
-                // 添加歌词翻译
-                let mut lt = Vec::new();
-                for l in lyr.lyric.iter() {
-                    let mut time = 0;
-                    if l.len() >= 10 && re.is_match(l) {
-                        time = (l[1..3].parse::<u64>().unwrap() * 60
-                            + l[4..6].parse::<u64>().unwrap())
-                            * 1000
-                            + l[7..9].parse::<u64>().unwrap_or(0) * 10;
-                        let mut nl = re.replace_all(l, "").to_string();
-                        nl.push('\n');
-                        lt.push((time, nl));
-                    }
-                    for t in lyr.tlyric.iter() {
-                        if t.len() >= 10 && l.len() >= 10 && t.starts_with(&l[0..10]) {
-                            let mut nt = re.replace_all(t, "").to_string();
-                            nt.push('\n');
-                            lt.push((time, nt));
-                        }
-                    }
-                }
+                let lt = crate::lyrics::merge_lyrics(
+                    lyr.lyric.iter().map(String::as_str),
+                    lyr.tlyric.iter().map(String::as_str),
+                );
                 // 保存歌词文件
                 let lyric = lyr
                     .lyric
@@ -261,44 +242,12 @@ impl NcmClient {
             }
         } else {
             let lyric = fs::read_to_string(&lyric_path)?;
-            let lyrics: Vec<String> = lyric
-                .split('\n')
-                .collect::<Vec<&str>>()
-                .iter()
-                .map(|s| s.to_string())
-                .collect();
-            let mut tlyrics = vec![];
-            if tlyric_path.exists() {
-                let tlyric = fs::read_to_string(&tlyric_path)?;
-                tlyrics = tlyric
-                    .split('\n')
-                    .collect::<Vec<&str>>()
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect();
-            }
-            // 添加歌词翻译
-            let mut lt = Vec::new();
-            for l in lyrics.iter() {
-                let mut time = 0;
-                if l.len() >= 10 && re.is_match(l) {
-                    time = (l[1..3].parse::<u64>().unwrap() * 60 + l[4..6].parse::<u64>().unwrap())
-                        * 1000
-                        + l[7..9].parse::<u64>().unwrap_or(0) * 10;
-                    let mut nl = re.replace_all(l, "").to_string();
-                    nl.push('\n');
-                    lt.push((time, nl));
-                }
-                for t in tlyrics.iter() {
-                    if t.len() >= 10 && l.len() >= 10 && t.starts_with(&l[0..10]) {
-                        let mut nt = re.replace_all(t, "").to_string();
-                        nt.push('\n');
-                        lt.push((time, nt));
-                    }
-                }
-            }
-            // 组织歌词+翻译
-            Ok(lt)
+            let tlyric = if tlyric_path.exists() {
+                fs::read_to_string(&tlyric_path)?
+            } else {
+                String::new()
+            };
+            Ok(crate::lyrics::merge_lyrics(lyric.lines(), tlyric.lines()))
         }
     }
 }
