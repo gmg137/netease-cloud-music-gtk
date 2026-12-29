@@ -21,7 +21,6 @@ use once_cell::sync::*;
 use crate::{
     application::{Action, HEARTBEAT_ACTIVE, HeartbeatExtendMode},
     audio::*,
-    model::ImageDownloadImpl,
     path::CACHE,
     utils::*,
 };
@@ -32,6 +31,47 @@ use std::{
     sync::{Arc, Mutex},
     thread,
 };
+
+// Every cover selection (including a cache hit) invalidates earlier downloads.
+#[derive(Debug, Default)]
+struct CoverRequest(Cell<u64>);
+
+impl CoverRequest {
+    fn begin(&self) -> u64 {
+        let request = self.0.get().wrapping_add(1);
+        self.0.set(request);
+        request
+    }
+
+    fn is_current(&self, request: u64) -> bool {
+        self.0.get() == request
+    }
+}
+
+#[cfg(test)]
+mod cover_request_tests {
+    use super::CoverRequest;
+
+    #[test]
+    fn cache_hit_invalidates_pending_download() {
+        let requests = CoverRequest::default();
+        let pending = requests.begin();
+        let cached = requests.begin();
+        assert!(!requests.is_current(pending));
+        assert!(requests.is_current(cached));
+    }
+
+    #[test]
+    fn only_latest_download_is_current_even_on_repeated_selection() {
+        let requests = CoverRequest::default();
+        let first = requests.begin();
+        let second = requests.begin();
+        let repeated = requests.begin();
+        assert!(!requests.is_current(first));
+        assert!(!requests.is_current(second));
+        assert!(requests.is_current(repeated));
+    }
+}
 
 glib::wrapper! {
     pub struct PlayerControls(ObjectSubclass<imp::PlayerControls>)
@@ -211,19 +251,31 @@ impl PlayerControls {
     pub fn init_play_info(&self, song_info: SongInfo) {
         let imp = self.imp();
         let cover_image = imp.cover_image.get();
+        let cover_request = imp.cover_request.begin();
         let mut path_cover = CACHE.clone();
         path_cover.push(format!("{}-songlist.jpg", song_info.album_id));
         if path_cover.exists() {
             cover_image.set_from_file(Some(&path_cover));
         } else {
             cover_image.set_icon_name(Some("image-missing-symbolic"));
-            let sender = imp.sender.get().unwrap().clone();
-            cover_image.set_from_net(
-                song_info.pic_url.to_owned(),
-                path_cover.to_owned(),
-                (140, 140),
-                &sender,
-            );
+            let sender = imp.sender.get().unwrap();
+            let controls = glib::SendWeakRef::from(self.downgrade());
+            sender
+                .send_blocking(Action::DownloadImage(
+                    song_info.pic_url.to_owned(),
+                    path_cover.to_owned(),
+                    140,
+                    140,
+                    Some(Arc::new(move |_| {
+                        if let Some(controls) = controls.upgrade() {
+                            let imp = controls.imp();
+                            if imp.cover_request.is_current(cover_request) {
+                                imp.cover_image.get().set_from_file(Some(&path_cover));
+                            }
+                        }
+                    })),
+                ))
+                .unwrap();
         }
 
         let title_label = imp.title_label.get();
@@ -1035,6 +1087,7 @@ mod imp {
         pub next_button: TemplateChild<Button>,
         #[template_child]
         pub cover_image: TemplateChild<Image>,
+        pub(super) cover_request: CoverRequest,
         #[template_child]
         pub title_label: TemplateChild<Label>,
         #[template_child]
