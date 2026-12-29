@@ -186,7 +186,9 @@ impl NcmClient {
         let (qr_url, unikey) = self.client.login_qr_create().await?;
         let mut path = CACHE.clone();
         path.push("qrimage.png");
-        qrcode_generator::to_png_to_file(qr_url, qrcode_generator::QrCodeEcc::Low, 140, &path)?;
+        let symbol = qrcode_generator::qr::Encoder::new(qrcode_generator::qr::ErrorCorrection::Low)
+            .encode_text(&qr_url)?;
+        qrcode_generator::Renderer::new(&symbol, 140).save_png(&path)?;
         Ok((path, unikey))
     }
 
