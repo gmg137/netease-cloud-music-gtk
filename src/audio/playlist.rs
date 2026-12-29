@@ -358,6 +358,9 @@ impl PlayList {
             }
             self.shuffle = list;
             self.position = 0;
+        } else if self.loops == LoopsState::Shuffle {
+            // The shuffle cursor indexes a different order. Map it back before changing modes.
+            self.position = self.get_position().min(self.list.len().saturating_sub(1));
         }
         self.loops = loops;
     }
@@ -549,5 +552,44 @@ impl std::fmt::Display for LoopsState {
             LoopsState::Playlist => write!(f, "loop"),
             LoopsState::Shuffle => write!(f, "shuffle"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(id: u64) -> SongInfo {
+        SongInfo {
+            id,
+            ..crate::utils::empty_song_info()
+        }
+    }
+
+    #[test]
+    fn leaving_shuffle_preserves_current_track_for_each_loop_mode() {
+        for mode in [LoopsState::None, LoopsState::Playlist, LoopsState::Track] {
+            let mut playlist = PlayList::new();
+            playlist.add_list(vec![song(1), song(2), song(3), song(4)]);
+            playlist.set_position(2);
+            playlist.set_loops(LoopsState::Shuffle);
+            // Entering shuffle puts the current track first in the shuffled order.
+            assert_eq!(playlist.current_song().unwrap().id, 3);
+            playlist.set_loops(mode);
+            assert_eq!(playlist.current_song().unwrap().id, 3);
+            assert_eq!(playlist.get_position(), 2);
+            let next_id = if mode == LoopsState::Track { 3 } else { 4 };
+            assert_eq!(playlist.next_song().unwrap().id, next_id);
+        }
+    }
+
+    #[test]
+    fn leaving_empty_shuffle_keeps_empty_position_valid() {
+        let mut playlist = PlayList::new();
+        playlist.set_loops(LoopsState::Shuffle);
+        playlist.set_loops(LoopsState::Playlist);
+        assert!(playlist.current_song().is_none());
+        assert_eq!(playlist.get_position(), 0);
+        assert!(playlist.next_song().is_none());
     }
 }
