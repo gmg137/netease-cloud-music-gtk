@@ -2,33 +2,34 @@
 name = "netease-cloud-music-gtk4"
 version = "2.5.4"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.96"
 
 [dependencies]
-gettext-rs = { version = "~0.9", features = ["gettext-system"] }
-gtk = { version = "~0.11", package = "gtk4", features = ["gnome_46"] }
-once_cell = "~1.21"
-qrcode-generator = "~5.0"
+gettext-rs = { version = "~0.9.0", features = ["gettext-system"] }
+gtk = { version = "~0.11.5", package = "gtk4", features = ["gnome_46"] }
+once_cell = "~1.21.4"
+qrcode-generator = "~6.1.3"
 # ncm-api 2.1.0 已包含 special_type 字段（PR #19）
 ncm-api = { git = "https://github.com/gmg137/netease-cloud-music-api.git", tag = "2.2.2", package = "netease-cloud-music-api" }
-anyhow = "~1.0"
-gstreamer = "~0.25"
-gstreamer-play = "~0.25"
-fastrand = "~2.5"
-mpris-server = "~0.9"
+anyhow = "~1.0.105"
+gstreamer = "~0.25.4"
+gstreamer-play = "~0.25.0"
+fastrand = "~2.5.0"
+mpris-server = "~0.11.0"
 regex = "~1.13.2"
-log = "~0.4"
-env_logger = "~0.11"
-cookie_store = "~0.22"
-chrono = "~0.4"
-async-channel = "~2.5"
-ksni = "~0.2"
-serde = { version = "~1.0", features = ["derive"] }
-serde_json = "~1.0"
+log = "~0.4.35"
+env_logger = "~0.11.13"
+cookie_store = "~0.22.1"
+chrono = "~0.4.46"
+async-channel = "~2.5.0"
+# Keep MPRIS on its default D-Bus runtime; the GTK main context is not Tokio.
+ksni = { version = "~0.4.0", default-features = false, features = ["blocking", "zruntime"] }
+serde = { version = "~1.0.230", features = ["derive"] }
+serde_json = "~1.0.157"
 
 [dependencies.adw]
 package = "libadwaita"
-version = "~0.9"
+version = "~0.9.2"
 features = ["v1_6"]
 
 
