@@ -89,10 +89,10 @@ sudo emerge --ask media-sound/netease-cloud-music-gtk
 ```
 
 ### 从源码安装(不推荐)
-> 编译依赖: openssl、dbus、gtk4、gdk-pixbuf、libadwaita-1、gstreamer、gstreamer-base
+> 编译依赖: Rust 1.92+、GLib/GIO/GObject 2.80+、GTK4 4.14+（gtk-rs 的 GNOME 46 特性；libadwaita 1.6 还要求 GTK 4.15.2+，稳定版请使用 4.16+）、libadwaita 1.6+、GStreamer 1.20+（含 GstPlay）、Cairo/Cairo-GObject 1.16+、Graphene 1.10+、Pango 1.52+、GdkPixbuf 2.42+、OpenSSL、D-Bus 和 gettext。请先安装满足要求的 Rust 与 Cargo（可使用发行版软件包或 [rustup](https://rustup.rs/)）。
 ```
 // 安装依赖（Debian）
-sudo apt-get install -y libssl-dev meson rustc libgtk-4-dev libadwaita-1-dev libgstreamer-plugins-bad1.0-dev
+sudo apt-get install -y libssl-dev libdbus-1-dev gettext pkg-config meson ninja-build libgtk-4-dev libadwaita-1-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
 
 // 下载源码
 git clone https://github.com/gmg137/netease-cloud-music-gtk.git
