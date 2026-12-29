@@ -89,7 +89,7 @@ sudo emerge --ask media-sound/netease-cloud-music-gtk
 ```
 
 ### 从源码安装(不推荐)
-> 编译依赖: Rust 1.92+、GLib/GIO/GObject 2.80+、GTK4 4.14+（gtk-rs 的 GNOME 46 特性；libadwaita 1.6 还要求 GTK 4.15.2+，稳定版请使用 4.16+）、libadwaita 1.6+、GStreamer 1.20+（含 GstPlay）、Cairo/Cairo-GObject 1.16+、Graphene 1.10+、Pango 1.52+、GdkPixbuf 2.42+、OpenSSL、D-Bus 和 gettext。请先安装满足要求的 Rust 与 Cargo（可使用发行版软件包或 [rustup](https://rustup.rs/)）。
+> 编译依赖: Rust/Cargo（至少 1.92；若 Cargo.toml 中的 rust-version 要求更高，则以其为准）、GLib/GIO/GObject 2.80+、GTK4 4.14+（gtk-rs 的 GNOME 46 特性；libadwaita 1.6 还要求 GTK 4.15.2+，稳定版请使用 4.16+）、libadwaita 1.6+、GStreamer 1.20+（含 GstPlay）、Cairo/Cairo-GObject 1.16+、Graphene 1.10+、Pango 1.52+、GdkPixbuf 2.42+、OpenSSL 1.1.0+（请使用发行版仍维护的版本）、D-Bus 和 gettext。请先安装满足要求的 Rust 与 Cargo（可使用发行版软件包或 [rustup](https://rustup.rs/)；如仓库包含 rust-toolchain.toml，rustup 会选用该文件指定的开发工具链）。
 ```
 // 安装依赖（Debian）
 sudo apt-get install -y libssl-dev libdbus-1-dev gettext pkg-config meson ninja-build libgtk-4-dev libadwaita-1-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev

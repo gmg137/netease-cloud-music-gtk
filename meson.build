@@ -10,7 +10,8 @@ i18n = import('i18n')
 
 gnome = import('gnome')
 
-dependency('openssl', version: '>= 1.0')
+# openssl-sys supports OpenSSL 1.1.0 or newer (excluding unsupported major versions).
+dependency('openssl', version: '>= 1.1.0')
 dependency('dbus-1')
 
 # Match the native requirements of gtk4's gnome_46 feature and adw's v1_6.
