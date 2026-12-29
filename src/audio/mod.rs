@@ -6,6 +6,8 @@
 
 mod mpris;
 mod playlist;
+mod volume;
 
 pub use mpris::*;
 pub use playlist::*;
+pub(crate) use volume::{linear_to_slider, slider_to_linear};

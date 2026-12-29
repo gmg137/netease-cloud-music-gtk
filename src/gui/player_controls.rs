@@ -105,6 +105,7 @@ impl PlayerControls {
 
         if let Some(mpris) = imp.mpris.get() {
             mpris.setup_signals(self);
+            self.sync_mpris_volume();
 
             // 如果有恢复的播放列表，同步状态到 MPRIS
             if imp.restored.get() {
@@ -180,7 +181,9 @@ impl PlayerControls {
         let player = imp.player.get().unwrap();
         player.stop();
         player.set_uri(Some(&song_info.song_url));
-        player.set_volume(self.property("volume"));
+        // Reuse the current player's volume rather than rewriting it from
+        // a cached UI value. System mixer changes may still be in the
+        // asynchronous volume-notification queue.
         player.play();
 
         // 如果存在待执行的 seek 位置，在开始播放后立即定位
@@ -233,7 +236,6 @@ impl PlayerControls {
         let artist_label = imp.artist_label.get();
         artist_label.set_label(&song_info.singer);
 
-        let volume = self.property("volume");
         if let Some(mpris) = imp.mpris.get() {
             crate::MAINCONTEXT.spawn_local_with_priority(
                 Priority::LOW,
@@ -246,9 +248,6 @@ impl PlayerControls {
                         }
                         if let Err(err) = mpris.set_playback_status(PlaybackStatus::Playing).await {
                             warn!("设置 MPRIS 播放状态失败: {err:?}");
-                        }
-                        if let Err(err) = mpris.set_volume(volume).await {
-                            warn!("设置 MPRIS 音量失败: {err:?}");
                         }
                         mpris.set_position(0);
                         mpris.seeked(0).await.ok();
@@ -471,8 +470,11 @@ impl PlayerControls {
         }
     }
 
-    pub fn gst_volume_changed(&self, volume: f64) {
-        self.set_property("volume", volume);
+    pub fn gst_volume_changed(&self, _volume: f64) {
+        // Notifications are queued before reaching this UI callback. Read
+        // the live value so an older notification cannot overwrite it.
+        let volume = self.imp().player.get().unwrap().volume();
+        self.update_volume(volume);
     }
 
     pub fn gst_cache_download_complete(&self, loc: String) {
@@ -870,20 +872,53 @@ impl PlayerControls {
     }
 
     pub fn set_volume(&self, value: f64) {
-        let old: f64 = self.property("volume");
-        if (old * 100.0).round() as i64 != (value * 100.0).round() as i64 {
-            self.set_property("volume", value);
-            let player = self.imp().player.get().unwrap();
+        if !value.is_finite() {
+            return;
+        }
+        // GstPlay accepts linear gain from 0 to 10. The GUI only exposes
+        // 0..1, but don't silently change a higher system/MPRIS gain.
+        let value = value.clamp(0.0, 10.0);
+        let player = self.imp().player.get().unwrap();
+        if player.volume() != value {
             player.set_volume(value);
-            if self.imp().sender.get().is_none() {
-                // if sender is not ready, just return
-                return;
-            }
-            let debounce = self.imp().debounce.get().unwrap();
-            let sender = self.imp().sender.get().unwrap().clone();
-            debounce.debounce(1, move || {
+        }
+        self.update_volume(value);
+    }
+
+    fn update_volume(&self, value: f64) {
+        let old: f64 = self.property("volume");
+        if !value.is_finite() || value < 0.0 || old == value {
+            return;
+        }
+
+        self.set_property("volume", value);
+        let imp = self.imp();
+        if let Some(sender) = imp.sender.get() {
+            let sender = sender.clone();
+            imp.debounce.get().unwrap().debounce(1, move || {
                 let _ = sender.send_blocking(Action::PersistVolume(value));
             });
+        }
+    }
+
+    fn sync_mpris_volume(&self) {
+        if let Some(mpris) = self.imp().mpris.get() {
+            let controls = self.downgrade();
+            crate::MAINCONTEXT.spawn_local_with_priority(
+                Priority::LOW,
+                clone!(
+                    #[weak]
+                    mpris,
+                    async move {
+                        if let Some(controls) = controls.upgrade() {
+                            let value = controls.property::<f64>("volume");
+                            if let Err(err) = mpris.set_volume(value).await {
+                                warn!("设置 MPRIS 音量失败: {err:?}");
+                            }
+                        }
+                    }
+                ),
+            );
         }
     }
 
@@ -903,21 +938,13 @@ impl PlayerControls {
         match name {
             "volume" => {
                 let value = self.property::<f64>("volume");
-                self.imp().volume_button.get().set_value(value * 10.0);
-                if let Some(mpris) = imp.mpris.get() {
-                    crate::MAINCONTEXT.spawn_local_with_priority(
-                        Priority::LOW,
-                        clone!(
-                            #[weak]
-                            mpris,
-                            async move {
-                                if let Err(err) = mpris.set_volume(value).await {
-                                    warn!("设置 MPRIS 音量失败: {err:?}");
-                                }
-                            }
-                        ),
-                    );
-                }
+                // GTK synchronously emits value-changed on programmatic
+                // updates too. Avoid writing that rounded/clamped GUI value
+                // back to a system mixer or MPRIS change.
+                imp.syncing_volume_button.set(true);
+                imp.volume_button.get().set_value(linear_to_slider(value));
+                imp.syncing_volume_button.set(false);
+                self.sync_mpris_volume();
             }
             "loops" => {
                 let value = self.property::<LoopsState>("loops");
@@ -969,7 +996,9 @@ impl Default for PlayerControls {
 impl PlayerControls {
     #[template_callback]
     fn volume_cb(&self, adj: Adjustment) {
-        self.set_volume(adj.value() / 10.0);
+        if !self.imp().syncing_volume_button.get() {
+            self.set_volume(slider_to_linear(adj.value()));
+        }
     }
 
     #[template_callback]
@@ -1074,6 +1103,7 @@ mod imp {
         pub debounce: OnceCell<Debounce>,
 
         volume: Cell<f64>,
+        pub syncing_volume_button: Cell<bool>,
         loops: Cell<LoopsState>,
         music_rate: Cell<u32>,
         duration: Cell<u64>,
