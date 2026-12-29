@@ -32,7 +32,7 @@ runs:
         Version: ${VERSION}
         Architecture: amd64
         Maintainer: gmg137
-        Depends: libgtk-4-1 (>= 4.0.0), libadwaita-1-0 (>= 1.5.0), libgstreamer1.0-0 (>= 1.16), libssl3, libdbus-1-3
+        Depends: libglib2.0-0t64 (>= 2.80), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.6), libgstreamer1.0-0 (>= 1.20), libgstreamer-plugins-bad1.0-0 (>= 1.20), libssl3, libdbus-1-3
         Description: Netease Cloud Music GTK4 Client
         DEBCTRL
 
