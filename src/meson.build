@@ -24,6 +24,7 @@ rust_sources = files(
   'application.rs',
   'config.rs',
   'main.rs',
+  'lyrics.rs',
   'window.rs',
   'model.rs',
   'ncmapi.rs',
