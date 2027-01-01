@@ -864,3 +864,36 @@ msgstr "独占输出不可用：缺少 gstreamer1.0-alsa 插件"
 
 msgid "Switched back to the default audio output"
 msgstr "已切回系统默认输出"
+
+msgid "Search Lyrics Again"
+msgstr "重新搜索歌词"
+
+msgid "Search Lyrics Manually..."
+msgstr "手动搜索歌词…"
+
+msgid "Clear Lyrics Cache"
+msgstr "清除歌词匹配"
+
+msgid "Cleared lyrics match"
+msgstr "已清除歌词匹配"
+
+msgid "Song name or artist"
+msgstr "歌名或歌手"
+
+msgid "Searching..."
+msgstr "搜索中…"
+
+msgid "Searching lyrics..."
+msgstr "正在重新搜索歌词…"
+
+msgid "No results, try another keyword"
+msgstr "没有结果，换个关键词试试"
+
+msgid "Found {count} results"
+msgstr "找到 {count} 条结果"
+
+msgid "Lyrics applied"
+msgstr "已应用所选歌词"
+
+msgid "No lyrics found"
+msgstr "没有找到歌词"

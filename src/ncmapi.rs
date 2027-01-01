@@ -260,97 +260,75 @@ impl NcmClient {
         singer: &str,
         file_stem: Option<&str>,
     ) -> Option<SongInfo> {
-        let mut pairs: Vec<(String, String)> = Vec::new();
-        let unknown_singer = singer.trim().is_empty() || singer.contains("未知");
-        // 联想接口对「歌名 + 歌手」这种长关键词经常直接返回空，纯歌名命中率更高，
-        // 所以纯歌名候选排最前；能搜到之后再由下面的评分逻辑核对歌手。
-        push_pair(&mut pairs, &simplify_title(name), "");
-        if let Some(stem) = file_stem {
-            push_pair(&mut pairs, &simplify_title(&strip_track_prefix(stem)), "");
-        }
-        push_pair(&mut pairs, name, if unknown_singer { "" } else { singer });
-        // 标签写反：拿歌手当歌名再试一次
-        if !unknown_singer {
-            push_pair(&mut pairs, singer, name);
-        }
-        if let Some(stem) = file_stem {
-            let stem = strip_track_prefix(stem);
-            if let Some((left, right)) = stem.split_once(" - ") {
-                push_pair(&mut pairs, right, left);
-                push_pair(&mut pairs, left, right);
-            }
-            push_pair(&mut pairs, &stem, "");
-        }
-        // 只按歌名搜（歌手对不上、或歌手本身是垃圾标签时靠它兜底）
-        push_pair(&mut pairs, &simplify_title(name), "");
-        if let Some(stem) = file_stem {
-            let stem = simplify_title(&strip_track_prefix(stem));
-            push_pair(&mut pairs, &stem, "");
-            // 文件名/歌名里没有空格的「歌手-歌名」写法
-            if let Some((left, right)) = stem.split_once('-') {
-                if !left.trim().is_empty() && !right.trim().is_empty() {
-                    push_pair(&mut pairs, right, left);
-                }
-            }
-        }
+        let pairs = search_candidates(name, singer, file_stem);
 
-        let mut best: Option<(i32, SongInfo)> = None;
-        // 最多试 4 组候选；拿到高置信度结果就提前收工，避免刷接口
-        for (title, artist) in pairs.into_iter().take(4) {
+        let mut ranked: Vec<(i32, SongInfo)> = Vec::new();
+        for (title, artist) in pairs.into_iter().take(MAX_MATCH_QUERIES) {
             let keywords = format!("{} {}", title, artist).trim().to_string();
             // 搜索偶尔被限流（非 200 响应），串行 + 退避重试，别把整首歌判成“匹配不到”
             let Some(list) = self.search_with_retry(keywords).await else {
                 continue;
             };
-            let title_lower = title.to_lowercase();
-            let artist_lower = artist.to_lowercase();
             for song in list {
-                let song_name = song.name.to_lowercase();
-                let song_singer = song.singer.to_lowercase();
-                let hit = |wanted_title: &str, wanted_artist: &str| -> i32 {
-                    let mut score = 0;
-                    if song_name == wanted_title {
-                        score += 6;
-                    } else if !wanted_title.is_empty()
-                        && (song_name.contains(wanted_title) || wanted_title.contains(&song_name))
-                    {
-                        score += 3;
-                    }
-                    if !wanted_artist.is_empty()
-                        && (song_singer.contains(wanted_artist)
-                            || wanted_artist.contains(&song_singer))
-                    {
-                        score += 4;
-                    }
-                    score
+                // 歌名对不上直接丢掉：只有歌手对上（比如搜人的名字返回他的其他歌）不算命中
+                let Some(mut score) = score_match(&song.name, &song.singer, &title, &artist) else {
+                    continue;
                 };
-                let mut score = hit(&title_lower, &artist_lower).max(hit(&artist_lower, &title_lower));
                 if !song.pic_url.is_empty() {
                     score += 1;
                 }
-                if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
-                    best = Some((score, song));
+                match ranked.iter_mut().find(|(_, existing)| existing.id == song.id) {
+                    Some(entry) => {
+                        if score > entry.0 {
+                            *entry = (score, song);
+                        }
+                    }
+                    None => ranked.push((score, song)),
                 }
             }
-            if best.as_ref().map(|(s, _)| *s >= 9).unwrap_or(false) {
+            // 歌名和歌手都对上就不用再往下试，避免刷接口
+            if ranked.iter().any(|(score, _)| *score >= 9) {
                 break;
             }
         }
+        if ranked.is_empty() {
+            eprintln!("NCM_MATCH_MISS 无搜索结果");
+            return None;
+        }
+        // 按分数从高到低排，最多验证几个候选
+        ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        ranked.truncate(5);
 
-        let (score, mut song) = match best {
-            Some(best) => best,
-            None => {
-                eprintln!("NCM_MATCH_MISS 无搜索结果");
-                return None;
-            }
-        };
-        // 至少歌名要对得上（3 分），避免给本地歌曲贴一个毫不相干的结果
-        if score < 3 {
+        // 至少歌名和歌手之一要真正对上（>=6 分）。3 分只是「歌名互相包含」，
+        // 很容易命中别人的同名上传（标题里带歌手名、歌词却是另一首歌），
+        // 宁可不匹配，也不要贴错歌词。
+        let (top_score, top_song) = &ranked[0];
+        if *top_score < 6 {
             eprintln!(
                 "NCM_MATCH_MISS 分数不足({}) 最佳结果: {} - {}",
-                score, song.name, song.singer
+                top_score, top_song.name, top_song.singer
             );
             return None;
+        }
+        // 优先取「有歌词」的候选：同名上传/伴奏版经常没有歌词，换了它仍然
+        // 显示「无歌词」；全部没有歌词时退回最高分那条（封面还能用）。
+        let mut song = ranked[0].1.clone();
+        for (score, candidate) in ranked.into_iter() {
+            if score < 6 {
+                break;
+            }
+            match self.client.song_lyric(candidate.id).await {
+                // 歌词接口明确返回空 → 这条没歌词，试下一条
+                Ok(lyrics) if lyrics.lyric.is_empty() => {
+                    debug!("候选无歌词，换下一条: {} - {}", candidate.name, candidate.singer);
+                    continue;
+                }
+                // 网络/接口报错时不否决候选，按分数取
+                _ => {
+                    song = candidate;
+                    break;
+                }
+            }
         }
         // 搜索接口常常不带封面图，用详情接口补齐（本地歌曲的封面靠它）
         if song.pic_url.is_empty() || song.album.is_empty() || song.album_id == 0 {
@@ -372,14 +350,8 @@ impl NcmClient {
     }
 
     pub async fn get_lyrics(&self, si: SongInfo) -> Result<Vec<(u64, String)>> {
-        // 歌词文件位置
-        let mut lyric_path = LYRICS.clone();
-        lyric_path.push(format!(
-            "{}-{}-{}.lrc",
-            si.name.replace('/', "／"),
-            si.singer,
-            si.album
-        ));
+        // 歌词文件位置（歌手/专辑里常带 "/"（如 成龙/金善喜），不转义会把路径写成子目录导致写盘失败）
+        let lyric_path = lyric_cache_file(&si.name, &si.singer, &si.album);
         // 翻译歌词文件位置
         let mut tlyric_path = LYRICS.clone();
         tlyric_path.push(format!("{}.tlrc", si.id));
@@ -478,6 +450,37 @@ impl NcmClient {
             // 组织歌词+翻译
             Ok(lt)
         }
+    }
+
+    /// 歌词页「手动搜索」：按用户输入的关键词搜候选曲目
+    pub async fn search_song_candidates(&self, keyword: &str) -> Option<Vec<SongInfo>> {
+        self.search_with_retry(keyword.to_string()).await
+    }
+
+    /// 拉取任意曲目的歌词行（不写缓存，给「手动搜索歌词」与「重新匹配」用）
+    pub async fn fetch_lyrics_lines(&self, si: &SongInfo) -> Result<Vec<(u64, String)>> {
+        let lyr = self.client.song_lyric(si.id).await?;
+        Ok(collect_lyrics(&lyr.lyric, &lyr.tlyric))
+    }
+
+    /// 把人工选定的歌词写进当前歌曲的歌词缓存（覆盖默认歌词；在线歌曲走这里）
+    pub fn write_lyric_cache(&self, si: &SongInfo, lines: &[(u64, String)]) {
+        let path = lyric_cache_file(&si.name, &si.singer, &si.album);
+        if let Err(err) = fs::write(&path, format_lrc(lines)) {
+            debug!("写入歌词缓存失败 {:?}: {}", path, err);
+        }
+        // 旧的翻译歌词属于原曲目，留着会和新歌词时间戳错位
+        let mut tlyric_path = LYRICS.clone();
+        tlyric_path.push(format!("{}.tlrc", si.id));
+        let _ = fs::remove_file(tlyric_path);
+    }
+
+    /// 删除当前歌曲的歌词缓存与翻译缓存（重新拉取歌词前用）
+    pub fn remove_lyric_cache(&self, si: &SongInfo) {
+        let _ = fs::remove_file(lyric_cache_file(&si.name, &si.singer, &si.album));
+        let mut tlyric_path = LYRICS.clone();
+        tlyric_path.push(format!("{}.tlrc", si.id));
+        let _ = fs::remove_file(tlyric_path);
     }
 }
 
@@ -708,5 +711,376 @@ fn simplify_title(title: &str) -> String {
         title.trim().to_string()
     } else {
         out.to_string()
+    }
+}
+
+/// 把接口返回的歌词原文转成 (毫秒, 带换行文本) 行，格式与 get_lyrics 一致
+fn collect_lyrics(lyric: &[String], tlyric: &[String]) -> Vec<(u64, String)> {
+    let re = regex::Regex::new(r"\[\d+:\d+.\d+\]").unwrap();
+    let mut lt = Vec::new();
+    for l in lyric {
+        let mut time = 0;
+        if l.len() >= 10 && re.is_match(l) {
+            let ts = |r: std::ops::Range<usize>| {
+                l.get(r)
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0)
+            };
+            time = (ts(1..3) * 60 + ts(4..6)) * 1000 + ts(7..9) * 10;
+            let mut nl = re.replace_all(l, "").to_string();
+            nl.push('\n');
+            lt.push((time, nl));
+        }
+        for t in tlyric {
+            if t.len() >= 10 && l.len() >= 10 && t.starts_with(&l[0..10]) {
+                let mut nt = re.replace_all(t, "").to_string();
+                nt.push('\n');
+                lt.push((time, nt));
+            }
+        }
+    }
+    lt
+}
+
+/// (毫秒, 文本) 歌词行 → LRC 文本
+fn format_lrc(lines: &[(u64, String)]) -> String {
+    let mut out = String::with_capacity(lines.len() * 32);
+    for (ms, text) in lines {
+        let min = ms / 60_000;
+        let sec = (ms % 60_000) / 1000;
+        let cs = (ms % 1000) / 10;
+        out.push_str(&format!(
+            "[{:02}:{:02}.{:02}]{}\n",
+            min,
+            sec,
+            cs,
+            text.trim_end_matches('\n')
+        ));
+    }
+    out
+}
+
+/// 歌词缓存文件路径：把歌名/歌手/专辑里的路径分隔符换成全角字符，
+/// 否则「成龙/金喜善」这种歌手名会把文件名拆出一个不存在的子目录，写盘报 ENOENT。
+fn lyric_cache_file(name: &str, singer: &str, album: &str) -> PathBuf {
+    fn sanitize(value: &str) -> String {
+        value
+            .chars()
+            .map(|c| match c {
+                '/' | '\\' | '\0' => '／',
+                other => other,
+            })
+            .collect()
+    }
+    let mut path = LYRICS.clone();
+    path.push(format!(
+        "{}-{}-{}.lrc",
+        sanitize(name),
+        sanitize(singer),
+        sanitize(album)
+    ));
+    path
+}
+
+/// 一首歌最多试几组搜索关键词；高置信度（歌名+歌手都对上）会提前结束
+const MAX_MATCH_QUERIES: usize = 12;
+
+/// 生成搜索候选 (歌名, 歌手)，按置信度从高到低：
+///
+/// 1. 歌曲 + 歌手（标签正常时最可靠）
+/// 2. 歌手 + 歌曲（标签里歌名/歌手顺序写反）
+/// 3. 只搜歌曲（歌手信息不对、或是垃圾标签）
+/// 4. 只搜歌手（顺序写反时歌手字段里放的其实是歌名）
+/// 5. 多歌手标签取第一位、去掉括注后的主标题
+/// 6. 文件名「A - B」/「A-B」的两种顺序与单字段兜底
+fn search_candidates(name: &str, singer: &str, file_stem: Option<&str>) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let name = name.trim();
+    let singer = singer.trim();
+    let unknown_singer = singer.is_empty() || singer.contains("未知");
+    let artist = if unknown_singer { "" } else { singer };
+
+    // 1. 歌曲 + 歌手
+    push_pair(&mut pairs, name, artist);
+    // 2. 歌名/歌手写反：歌手 + 歌曲
+    if !artist.is_empty() && artist != name {
+        push_pair(&mut pairs, artist, name);
+    }
+    // 3. 只搜歌曲
+    push_pair(&mut pairs, name, "");
+    // 4. 只搜歌手（写反时这里其实是歌名）
+    push_pair(&mut pairs, artist, "");
+    // 5. 多歌手标签（"A、B" / "A/B" / "A& B"）取第一位配歌名
+    if let Some(first) = first_artist(artist) {
+        if first != artist {
+            push_pair(&mut pairs, name, first);
+        }
+    }
+    // 去掉括注（Live / Remix / 影视原声）后的主标题
+    let simple_name = simplify_title(name);
+    if simple_name != name {
+        push_pair(&mut pairs, &simple_name, "");
+        push_pair(&mut pairs, &simple_name, artist);
+    }
+    // 6. 文件名兜底：常见「歌名 - 歌手」或「歌名-歌手」，也可能反过来
+    if let Some(stem) = file_stem {
+        let stem = strip_track_prefix(stem);
+        let simple_stem = simplify_title(&stem);
+        if let Some((left, right)) = split_name_pair(&stem) {
+            push_pair(&mut pairs, &left, &right);
+            push_pair(&mut pairs, &right, &left);
+            push_pair(&mut pairs, &left, "");
+            push_pair(&mut pairs, &right, "");
+        } else {
+            push_pair(&mut pairs, &stem, "");
+        }
+        if simple_stem != stem {
+            push_pair(&mut pairs, &simple_stem, "");
+            if let Some((left, right)) = split_name_pair(&simple_stem) {
+                push_pair(&mut pairs, &left, &right);
+                push_pair(&mut pairs, &right, &left);
+                push_pair(&mut pairs, &left, "");
+                push_pair(&mut pairs, &right, "");
+            }
+        }
+    }
+    pairs
+}
+
+/// 多歌手标签只取第一位（分隔符 / 、 , ， & ; ；）
+fn first_artist(artist: &str) -> Option<&str> {
+    artist
+        .split(|c| matches!(c, '/' | '、' | ',' | '，' | '&' | ';' | '；'))
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+}
+
+/// 把「A - B」「A-B」这类文件名拆成两段；拆不出返回 None
+fn split_name_pair(stem: &str) -> Option<(String, String)> {
+    for sep in [" - ", " – ", " — ", "-", "–", "—", "－"] {
+        if let Some((left, right)) = stem.split_once(sep) {
+            let left = left.trim();
+            let right = right.trim();
+            if !left.is_empty() && !right.is_empty() {
+                return Some((left.to_string(), right.to_string()));
+            }
+        }
+    }
+    None
+}
+
+/// 给一条搜索结果打分；返回 `None` 表示歌名完全对不上，这条结果不能用。
+///
+/// 正向（候选歌名 ↔ 歌曲名、候选歌手 ↔ 歌手）与反向（候选歌手 ↔ 歌曲名、候选歌名 ↔ 歌手）
+/// 取高分；反向只在候选歌手非空时才算，否则「按歌名搜出来的同歌手其他歌」会被误当成命中。
+fn score_match(song_name: &str, song_singer: &str, wanted_title: &str, wanted_artist: &str) -> Option<i32> {
+    let song_name = song_name.to_lowercase();
+    let song_singer = song_singer.to_lowercase();
+    let title = wanted_title.trim().to_lowercase();
+    let artist = wanted_artist.trim().to_lowercase();
+
+    let title_score = |wanted: &str| -> Option<i32> {
+        if wanted.is_empty() {
+            return None;
+        }
+        if song_name == wanted {
+            Some(6)
+        } else if song_name.contains(wanted) || wanted.contains(&song_name) {
+            Some(3)
+        } else {
+            None
+        }
+    };
+    let artist_score = |wanted: &str| -> i32 {
+        if !wanted.is_empty() && (song_singer.contains(wanted) || wanted.contains(&song_singer)) {
+            4
+        } else {
+            0
+        }
+    };
+
+    let mut best = title_score(&title).map(|score| score + artist_score(&artist));
+    if !artist.is_empty() {
+        if let Some(score) = title_score(&artist) {
+            let swapped = score + artist_score(&title);
+            best = Some(best.map_or(swapped, |current| current.max(swapped)));
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn has(pairs: &[(String, String)], title: &str, artist: &str) -> bool {
+        pairs.iter().any(|(t, a)| t == title && a == artist)
+    }
+
+    #[test]
+    fn candidates_prefer_song_plus_artist() {
+        let c = search_candidates("千千阙歌", "陈慧娴", Some("03. 千千阙歌-陈慧娴"));
+        assert_eq!(c[0], ("千千阙歌".to_string(), "陈慧娴".to_string()));
+        assert!(has(&c, "陈慧娴", "千千阙歌"));
+        assert!(has(&c, "千千阙歌", ""));
+        assert!(has(&c, "陈慧娴", ""));
+        // 文件名两种顺序 + 单字段都在候选里
+        assert!(has(&c, "千千阙歌", "陈慧娴"));
+        assert!(has(&c, "千千阙歌", ""));
+    }
+
+    #[test]
+    fn candidates_cover_swapped_tags_and_unknown_singer() {
+        // 标签写反（歌名=贺一航，歌手=一个人的寂寞两个人的错）
+        let c = search_candidates("贺一航", "一个人的寂寞两个人的错", None);
+        assert_eq!(c[0], ("贺一航".to_string(), "一个人的寂寞两个人的错".to_string()));
+        assert!(has(&c, "一个人的寂寞两个人的错", "贺一航"));
+        assert!(has(&c, "一个人的寂寞两个人的错", ""));
+
+        // 歌手未知：仍然单搜歌名 + 拆文件名
+        let c = search_candidates("Alone-Alan Walker", "未知歌手", Some("Alone-Alan Walker"));
+        assert!(has(&c, "Alone-Alan Walker", ""));
+        assert!(has(&c, "Alone", "Alan Walker"));
+        assert!(has(&c, "Alan Walker", "Alone"));
+        assert!(has(&c, "Alone", ""));
+        assert!(has(&c, "Alan Walker", ""));
+    }
+
+    #[test]
+    fn candidates_handle_spaceless_and_spaced_dash_and_track_prefix() {
+        let c = search_candidates("track01", "未知歌手", Some("01 一生有你 - 水木年华"));
+        assert!(has(&c, "一生有你", "水木年华"));
+        assert!(has(&c, "水木年华", "一生有你"));
+        assert!(has(&c, "一生有你", ""));
+
+        let c = search_candidates("色白", "未知歌手", Some("色白-张三"));
+        assert!(has(&c, "色白", "张三"));
+        assert!(has(&c, "张三", "色白"));
+        assert!(has(&c, "张三", ""));
+    }
+
+    #[test]
+    fn candidates_trim_brackets_and_multi_artists() {
+        let c = search_candidates("月牙湾", "丫蛋蛋、沈虫虫", None);
+        assert!(has(&c, "月牙湾", "丫蛋蛋、沈虫虫"));
+        assert!(has(&c, "月牙湾", "丫蛋蛋"));
+        assert!(has(&c, "月牙湾", ""));
+
+        let c = search_candidates("年轮说 (原作者版)", "万万小宇宙", None);
+        assert!(has(&c, "年轮说", "万万小宇宙"));
+        assert!(has(&c, "年轮说", ""));
+    }
+
+    #[test]
+    fn scoring_rejects_artist_only_hits() {
+        // 只搜歌手名时返回他的其他歌，歌名对不上 → 不能算命中
+        assert_eq!(score_match("海棠花开", "贺一航", "贺一航", ""), None);
+        assert_eq!(score_match("布拉格广场", "蔡依林/周杰伦", "周杰伦", ""), None);
+        // 歌名对上、歌手不对 → 低分但不是 None
+        assert_eq!(score_match("嚣张", "李艺皓", "嚣张", "en"), Some(6));
+        // 歌名+歌手都对上
+        assert_eq!(score_match("一生有你", "水木年华", "一生有你", "水木年华"), Some(10));
+        // 反向：候选是「歌手 + 歌名」（标签写反）
+        assert_eq!(
+            score_match("一不小心(我觉得自己好傻)", "颜小健/Estrella", "颜小健", "一不小心"),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn scoring_allows_substring_title_match() {
+        assert_eq!(score_match("一帘幽梦（《一帘幽梦》主题曲）", "许茹芸", "一帘幽梦", "许茹芸"), Some(7));
+        assert_eq!(score_match("千千阙歌", "陈慧娴", "千千阙歌（陈慧娴）", ""), Some(3));
+        assert_eq!(score_match("不相干的歌", "路人", "千千阙歌", ""), None);
+    }
+
+    /// 歌词行格式化成 LRC：毫秒单位（与播放位置一致），不能按微秒除
+    #[test]
+    fn format_lrc_uses_milliseconds() {
+        let lines = vec![
+            (0, "作词 : 某人\n".to_string()),
+            (121_500, "第一句\n".to_string()),
+            (3_661_230, "最后一句\n".to_string()),
+        ];
+        let text = format_lrc(&lines);
+        assert_eq!(
+            text,
+            "[00:00.00]作词 : 某人\n[02:01.50]第一句\n[61:01.23]最后一句\n"
+        );
+    }
+
+    /// 歌词缓存路径不能把「成龙/金喜善」这种带斜杠的歌手名当成子目录
+    #[test]
+    fn lyric_cache_path_sanitizes_separators() {
+        let path = lyric_cache_file("美丽的神话", "成龙/金喜善", "神话 电影原声带");
+        assert_eq!(
+            path.file_name().unwrap().to_string_lossy(),
+            "美丽的神话-成龙／金喜善-神话 电影原声带.lrc"
+        );
+        assert_eq!(path.parent().unwrap(), LYRICS.as_path());
+    }
+
+    /// 真实接口回归（cargo test -- --ignored --nocapture）：
+    /// 覆盖 标签写反 / 文件名「歌名-歌手」/ 歌手信息错误 三种情况。
+    #[test]
+    #[ignore = "需要联网访问 music.163.com"]
+    fn live_match_song_cases() {
+        let ctx = crate::glib::MainContext::new();
+        let result = ctx.with_thread_default(|| {
+            ctx.block_on(async {
+                let mut ncm = NcmClient::new();
+                let _ = ncm.set_proxy("http://127.0.0.1:7890".to_string());
+                let cases: [(&str, &str, Option<&str>, bool, &str); 6] = [
+                    ("贺一航", "一个人的寂寞两个人的错", Some("一个人的寂寞两个人的错-贺一航"), true, "一个人的寂寞两个人的错"),
+                    // 联想接口搜不到 周杰伦 的七里香，只能搜到同名上传（歌词是别的歌），应判为不匹配
+                    ("周杰伦", "七里香", Some("七里香-周杰伦"), false, ""),
+                    ("Alone-Alan Walker", "未知歌手", Some("Alone-Alan Walker"), true, "Alone"),
+                    ("我爱他", "丁当", Some("丁当 - 我爱他"), true, "我爱他"),
+                    ("嚣张", "en", Some("en - 嚣张"), true, "嚣张"),
+                    // 匹配时优先挑有歌词的候选（旧的同名上传没歌词，会显示“无歌词”）
+                    ("半糖主义", "S.H.E", Some("半糖主义 - S.H.E"), true, "半糖主义"),
+                ];
+                for (name, singer, stem, should_match, expect) in cases {
+                    let matched = ncm.match_song(name, singer, stem).await;
+                    let got = matched.map(|s| format!("{} - {}", s.name, s.singer));
+                    println!("[{name} / {singer}] => {got:?}");
+                    if !should_match {
+                        assert!(got.is_none(), "期望不匹配，实际 {got:?}");
+                        continue;
+                    }
+                    let ok = got
+                        .as_deref()
+                        .map(|g| g.to_lowercase().contains(&expect.to_lowercase()))
+                        .unwrap_or(false);
+                    assert!(ok, "期望歌名含「{expect}」，实际 {got:?}");
+                }
+
+                // 歌词页右键「手动搜索」用到的两个接口：关键词搜候选 + 拉取指定曲目歌词
+                let candidates = ncm
+                    .search_song_candidates("千千阙歌 陈慧娴")
+                    .await
+                    .unwrap_or_default();
+                println!(
+                    "手动搜索候选: {:?}",
+                    candidates
+                        .iter()
+                        .map(|s| format!("{} - {}", s.name, s.singer))
+                        .collect::<Vec<_>>()
+                );
+                assert!(!candidates.is_empty(), "手动搜索应有候选");
+                let chosen = candidates
+                    .iter()
+                    .find(|s| s.name.contains("千千阙歌"))
+                    .expect("候选里应有千千阙歌")
+                    .clone();
+                let lines = ncm
+                    .fetch_lyrics_lines(&chosen)
+                    .await
+                    .expect("拉取指定曲目歌词");
+                println!("手动选词歌词行数: {}", lines.len());
+                assert!(!lines.is_empty(), "选中的曲目应有歌词");
+            })
+        });
+        assert!(result.is_ok(), "设置线程 MainContext 失败");
     }
 }

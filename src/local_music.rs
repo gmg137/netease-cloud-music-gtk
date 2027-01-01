@@ -527,7 +527,26 @@ pub fn save_net_match(id: u64, si: &SongInfo) {
     let mut slim = si.clone();
     slim.song_url.clear();
     map.insert(id, slim);
-    if let Ok(json) = serde_json::to_string(&*map) {
+    persist_net_matches(map);
+}
+
+/// 忘掉本地歌曲的在线匹配（歌词页「重新搜索 / 恢复默认」用），返回是否删掉了记录
+pub fn remove_net_match(id: u64) -> bool {
+    let cache = net_match_cache();
+    let mut guard = cache.lock().unwrap();
+    if guard.is_none() {
+        *guard = Some(load_net_matches());
+    }
+    let map = guard.as_mut().unwrap();
+    let removed = map.remove(&id).is_some();
+    if removed {
+        persist_net_matches(map);
+    }
+    removed
+}
+
+fn persist_net_matches(map: &HashMap<u64, SongInfo>) {
+    if let Ok(json) = serde_json::to_string(map) {
         let path = net_match_file();
         let tmp = path.with_extension("json.tmp");
         if std::fs::write(&tmp, json).is_err() || std::fs::rename(&tmp, &path).is_err() {
@@ -543,19 +562,31 @@ pub fn net_lyric_path(id: u64) -> PathBuf {
     path
 }
 
-/// 保存在线歌词（按 LRC 格式落盘，下次直接复用）
+/// 保存在线歌词（按 LRC 格式落盘，下次直接复用）。
+/// 传入的 `lines` 与播放位置同单位：毫秒（早期误当微秒除，时间戳会缩成 00:00.0x）。
 pub fn save_net_lyric(id: u64, lines: &[(u64, String)]) {
     let mut text = String::with_capacity(lines.len() * 32);
-    for (usec, line) in lines {
-        let min = usec / 60_000_000;
-        let sec = (usec % 60_000_000) / 1_000_000;
-        let cs = (usec % 1_000_000) / 10_000;
-        text.push_str(&format!("[{:02}:{:02}.{:02}]{}\n", min, sec, cs, line));
+    for (ms, line) in lines {
+        let min = ms / 60_000;
+        let sec = (ms % 60_000) / 1000;
+        let cs = (ms % 1000) / 10;
+        text.push_str(&format!(
+            "[{:02}:{:02}.{:02}]{}\n",
+            min,
+            sec,
+            cs,
+            line.trim_end_matches('\n')
+        ));
     }
     let path = net_lyric_path(id);
     if std::fs::write(&path, text).is_err() {
         log::debug!("保存在线歌词失败：{:?}", path);
     }
+}
+
+/// 删除本地歌曲缓存的在线歌词（重新匹配后旧歌词作废）
+pub fn remove_net_lyric(id: u64) {
+    let _ = std::fs::remove_file(net_lyric_path(id));
 }
 
 /// 读取已缓存的在线歌词

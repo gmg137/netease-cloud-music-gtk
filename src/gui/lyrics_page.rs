@@ -23,7 +23,11 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
-use crate::{application::Action, path::CACHE};
+use crate::{
+    application::{Action, ActionCallback},
+    path::CACHE,
+    utils::gettext_f,
+};
 
 glib::wrapper! {
     pub struct LyricsPage(ObjectSubclass<imp::LyricsPage>)
@@ -43,6 +47,7 @@ impl LyricsPage {
     /// 更新左侧封面与歌曲信息；同一首歌重复调用不会重复下载封面。
     pub fn set_song(&self, si: &SongInfo) {
         let imp = self.imp();
+        imp.current_song.replace(Some(si.clone()));
         if imp.song_id.get() == si.id && si.id != 0 {
             return;
         }
@@ -131,6 +136,250 @@ impl LyricsPage {
             imp.lyrics_text_view
                 .get()
                 .scroll_to_mark(&mark, 0.0, true, 0.0, 0.45);
+        }
+    }
+
+    fn current_song(&self) -> Option<SongInfo> {
+        self.imp().current_song.borrow().clone()
+    }
+
+    /// 右键菜单与手动搜索弹层（一次构建，反复使用）
+    fn init_menus(&self) {
+        let imp = self.imp();
+
+        // —— 右键菜单 ——
+        let menu = gtk::Popover::new();
+        menu.set_has_arrow(false);
+        let menu_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        menu_box.set_margin_top(6);
+        menu_box.set_margin_bottom(6);
+        menu_box.set_margin_start(6);
+        menu_box.set_margin_end(6);
+
+        let rematch = gtk::Button::with_label(&gettext("Search Lyrics Again"));
+        rematch.add_css_class("flat");
+        rematch.set_halign(gtk::Align::Fill);
+        let page = self.clone();
+        rematch.connect_clicked(move |_| {
+            if let Some(pop) = page.imp().context_popover.get() {
+                pop.popdown();
+            }
+            if let (Some(si), Some(sender)) =
+                (page.current_song(), page.imp().sender.get().cloned())
+            {
+                let _ = sender.try_send(Action::LyricsRematch(si));
+                let _ = sender.try_send(Action::AddToast(gettext("Searching lyrics...")));
+            }
+        });
+        menu_box.append(&rematch);
+
+        let manual = gtk::Button::with_label(&gettext("Search Lyrics Manually..."));
+        manual.add_css_class("flat");
+        manual.set_halign(gtk::Align::Fill);
+        let page = self.clone();
+        manual.connect_clicked(move |_| {
+            let (x, y) = page.imp().menu_point.get();
+            if let Some(pop) = page.imp().context_popover.get() {
+                pop.popdown();
+            }
+            page.open_search_popover(x, y);
+        });
+        menu_box.append(&manual);
+
+        let clear = gtk::Button::with_label(&gettext("Clear Lyrics Cache"));
+        clear.add_css_class("flat");
+        clear.set_halign(gtk::Align::Fill);
+        let page = self.clone();
+        clear.connect_clicked(move |_| {
+            if let Some(pop) = page.imp().context_popover.get() {
+                pop.popdown();
+            }
+            if let (Some(si), Some(sender)) =
+                (page.current_song(), page.imp().sender.get().cloned())
+            {
+                let _ = sender.try_send(Action::LyricsClear(si));
+                let _ = sender.try_send(Action::AddToast(gettext("Cleared lyrics match")));
+            }
+        });
+        menu_box.append(&clear);
+
+        menu.set_child(Some(&menu_box));
+        let _ = imp.context_popover.set(menu);
+
+        // —— 手动搜索弹层 ——
+        let search = gtk::Popover::new();
+        search.set_has_arrow(false);
+        let search_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        search_box.set_margin_top(10);
+        search_box.set_margin_bottom(10);
+        search_box.set_margin_start(10);
+        search_box.set_margin_end(10);
+        search_box.set_width_request(380);
+
+        let top_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let entry = gtk::SearchEntry::new();
+        entry.set_placeholder_text(Some(&gettext("Song name or artist")));
+        entry.set_hexpand(true);
+        let go = gtk::Button::with_label(&gettext("Search"));
+        go.add_css_class("suggested-action");
+        top_row.append(&entry);
+        top_row.append(&go);
+        search_box.append(&top_row);
+
+        let status = gtk::Label::new(None);
+        status.set_xalign(0.0);
+        status.add_css_class("dim-label");
+        search_box.append(&status);
+
+        let list = gtk::ListBox::new();
+        list.set_selection_mode(gtk::SelectionMode::None);
+        let scroll = gtk::ScrolledWindow::new();
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_min_content_height(180);
+        scroll.set_max_content_height(340);
+        scroll.set_propagate_natural_height(true);
+        scroll.set_child(Some(&list));
+        search_box.append(&scroll);
+
+        search.set_child(Some(&search_box));
+        let _ = imp.search_entry.set(entry.clone());
+        let _ = imp.search_status.set(status);
+        let _ = imp.search_list.set(list);
+        let _ = imp.search_popover.set(search);
+
+        let page = self.clone();
+        entry.connect_activate(move |_| page.run_manual_search());
+        let page = self.clone();
+        go.connect_clicked(move |_| page.run_manual_search());
+    }
+
+    fn show_context_menu(&self, x: f64, y: f64) {
+        let imp = self.imp();
+        if self.current_song().is_none() {
+            return;
+        }
+        imp.menu_point.set((x as i32, y as i32));
+        let Some(popover) = imp.context_popover.get() else {
+            return;
+        };
+        if popover.parent().is_none() {
+            popover.set_parent(self);
+        }
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        popover.popup();
+    }
+
+    fn open_search_popover(&self, x: i32, y: i32) {
+        let imp = self.imp();
+        let Some(si) = self.current_song() else {
+            return;
+        };
+        if let Some(entry) = imp.search_entry.get() {
+            let singer = si.singer.trim();
+            let prefill = if singer.is_empty() || singer.contains("未知") {
+                si.name.clone()
+            } else {
+                format!("{} {}", si.name, singer)
+            };
+            entry.set_text(&prefill);
+        }
+        if let Some(status) = imp.search_status.get() {
+            status.set_label("");
+        }
+        if let Some(list) = imp.search_list.get() {
+            while let Some(row) = list.first_child() {
+                list.remove(&row);
+            }
+        }
+        let Some(popover) = imp.search_popover.get() else {
+            return;
+        };
+        if popover.parent().is_none() {
+            popover.set_parent(self);
+        }
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
+        popover.popup();
+        if let Some(entry) = imp.search_entry.get() {
+            entry.grab_focus();
+        }
+    }
+
+    fn run_manual_search(&self) {
+        let imp = self.imp();
+        let Some(si) = self.current_song() else {
+            return;
+        };
+        let Some(entry) = imp.search_entry.get() else {
+            return;
+        };
+        let keyword = entry.text().trim().to_string();
+        if keyword.is_empty() {
+            return;
+        }
+        if let Some(list) = imp.search_list.get() {
+            while let Some(row) = list.first_child() {
+                list.remove(&row);
+            }
+        }
+        if let Some(status) = imp.search_status.get() {
+            status.set_label(&gettext("Searching..."));
+        }
+        let Some(sender) = imp.sender.get().cloned() else {
+            return;
+        };
+        let page = glib::SendWeakRef::from(self.downgrade());
+        let callback: ActionCallback<Vec<SongInfo>> = Arc::new(move |songs| {
+            if let Some(page) = page.upgrade() {
+                page.fill_search_results(songs);
+            }
+        });
+        let _ = sender.try_send(Action::LyricsSearch(keyword, si, callback));
+    }
+
+    fn fill_search_results(&self, songs: Vec<SongInfo>) {
+        let imp = self.imp();
+        let Some(list_widget) = imp.search_list.get() else {
+            return;
+        };
+        while let Some(row) = list_widget.first_child() {
+            list_widget.remove(&row);
+        }
+        let Some(status) = imp.search_status.get() else {
+            return;
+        };
+        if songs.is_empty() {
+            status.set_label(&gettext("No results, try another keyword"));
+            return;
+        }
+        status.set_label(&gettext_f(
+            "Found {count} results",
+            &[("count", &songs.len().to_string())],
+        ));
+        let Some(current) = self.current_song() else {
+            return;
+        };
+        for song in songs {
+            let text = format!("{} - {}", song.name, song.singer);
+            let button = gtk::Button::new();
+            button.add_css_class("flat");
+            button.set_tooltip_text(Some(&text));
+            let label = gtk::Label::new(Some(&text));
+            label.set_xalign(0.0);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            label.set_max_width_chars(38);
+            button.set_child(Some(&label));
+            let page = self.clone();
+            let current = current.clone();
+            let chosen = song.clone();
+            button.connect_clicked(move |_| {
+                if let Some(sender) = page.imp().sender.get().cloned() {
+                    let _ = sender.try_send(Action::LyricsApply(current.clone(), chosen.clone()));
+                }
+                if let Some(pop) = page.imp().search_popover.get() {
+                    pop.popdown();
+                }
+            });
+            list_widget.append(&button);
         }
     }
 
@@ -288,6 +537,15 @@ mod imp {
         pub song_id: Cell<u64>,
         pub album_id: Cell<u64>,
         pub pic_url: RefCell<String>,
+        // 当前歌曲（右键搜索歌词要用歌名/歌手/文件名）
+        pub current_song: RefCell<Option<SongInfo>>,
+        // 右键菜单与手动搜索弹层
+        pub context_popover: OnceCell<Popover>,
+        pub search_popover: OnceCell<Popover>,
+        pub search_entry: OnceCell<SearchEntry>,
+        pub search_status: OnceCell<Label>,
+        pub search_list: OnceCell<ListBox>,
+        pub menu_point: Cell<(i32, i32)>,
     }
 
     #[glib::object_subclass]
@@ -310,6 +568,20 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             load_css();
+            self.obj().init_menus();
+
+            // 右键（捕获阶段）：整页任意位置都弹出歌词菜单
+            let page_weak = self.obj().downgrade();
+            let click = GestureClick::new();
+            click.set_button(gdk::BUTTON_SECONDARY);
+            click.set_propagation_phase(PropagationPhase::Capture);
+            click.connect_pressed(move |gesture, _, x, y| {
+                if let Some(page) = page_weak.upgrade() {
+                    gesture.set_state(EventSequenceState::Claimed);
+                    page.show_context_menu(x, y);
+                }
+            });
+            self.obj().add_controller(click);
 
             // 用户手动滚动歌词后 3 秒内不自动跟随
             let scrolled = self.scrolled.clone();

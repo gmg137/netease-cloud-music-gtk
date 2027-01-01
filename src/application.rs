@@ -426,6 +426,17 @@ pub enum Action {
     ToLyricsPage(SongInfo),
     // 强制重新拉取指定歌曲的歌词
     LoadLyrics(SongInfo),
+    // 歌词页右键：重新匹配歌词（清掉旧缓存后重新走多种搜索方式）
+    LyricsRematch(SongInfo),
+    // 歌词页右键：手动搜索歌词（关键词、当前歌曲、结果回调）
+    LyricsSearch(String, SongInfo, ActionCallback<Vec<SongInfo>>),
+    LyricsSearchDone(Vec<SongInfo>, ActionCallback<Vec<SongInfo>>),
+    // 歌词页右键：应用人工选定的曲目歌词（当前歌曲、选中的在线曲目）
+    LyricsApply(SongInfo, SongInfo),
+    // 歌词页右键：清除在线歌词匹配/缓存，恢复默认歌词
+    LyricsClear(SongInfo),
+    // 应用歌词覆盖结果（当前歌曲、选中的曲目、歌词行；歌词行 None = 没拿到）
+    ApplyLyricsOverride(SongInfo, Option<SongInfo>, Option<Vec<(u64, String)>>),
     // 根据喜好播放（私人漫游）：开启/关闭切换
     PersonalRadio,
     // 私人漫游续播：当前批次播完时追加新的推荐歌曲
@@ -2063,6 +2074,153 @@ impl NeteaseCloudMusicGtk4Application {
                     LAST_LYRICS_ID.store(si.id, Ordering::Relaxed);
                     load_lyrics(&window, &ncmapi, si).await;
                 });
+            }
+            Action::LyricsRematch(si) => {
+                let sender = imp.sender.clone();
+                if crate::local_music::is_local(&si.song_url) {
+                    // 清掉旧的匹配与歌词，重新按「歌名+歌手 → 单字段 → 文件名」匹配
+                    crate::local_music::remove_net_match(si.id);
+                    crate::local_music::remove_net_lyric(si.id);
+                    NO_LOCAL_LYRICS_ID.store(0, Ordering::Relaxed);
+                    let ncmapi_ = ncmapi.clone();
+                    std::thread::spawn(move || {
+                        let ctx = crate::glib::MainContext::new();
+                        let _ = ctx.with_thread_default(|| {
+                            ctx.block_on(async {
+                                let path = crate::local_music::local_file_of(&si.song_url);
+                                let stem = path.and_then(|p| {
+                                    p.file_stem().map(|s| s.to_string_lossy().to_string())
+                                });
+                                let matched = ncmapi_
+                                    .match_song(&si.name, &si.singer, stem.as_deref())
+                                    .await;
+                                let Some(matched) = matched else {
+                                    sender
+                                        .send(Action::ApplyLyricsOverride(si, None, None))
+                                        .await
+                                        .ok();
+                                    return;
+                                };
+                                let lines = ncmapi_
+                                    .fetch_lyrics_lines(&matched)
+                                    .await
+                                    .ok()
+                                    .filter(|lines| !lines.is_empty());
+                                sender
+                                    .send(Action::ApplyLyricsOverride(
+                                        si,
+                                        Some(matched),
+                                        lines,
+                                    ))
+                                    .await
+                                    .ok();
+                            })
+                        });
+                    });
+                } else {
+                    ncmapi.remove_lyric_cache(&si);
+                    LAST_LYRICS_ID.store(0, Ordering::Relaxed);
+                    sender.try_send(Action::LoadLyrics(si)).ok();
+                }
+            }
+            Action::LyricsSearch(keyword, _si, callback) => {
+                let sender = imp.sender.clone();
+                let ncmapi_ = ncmapi.clone();
+                std::thread::spawn(move || {
+                    let ctx = crate::glib::MainContext::new();
+                    let _ = ctx.with_thread_default(|| {
+                        ctx.block_on(async {
+                            let list = ncmapi_
+                                .search_song_candidates(&keyword)
+                                .await
+                                .unwrap_or_default();
+                            sender
+                                .send(Action::LyricsSearchDone(list, callback))
+                                .await
+                                .ok();
+                        })
+                    });
+                });
+            }
+            Action::LyricsSearchDone(list, callback) => {
+                callback(list);
+            }
+            Action::LyricsApply(si, chosen) => {
+                let sender = imp.sender.clone();
+                let ncmapi_ = ncmapi.clone();
+                std::thread::spawn(move || {
+                    let ctx = crate::glib::MainContext::new();
+                    let _ = ctx.with_thread_default(|| {
+                        ctx.block_on(async {
+                            let lines = ncmapi_
+                                .fetch_lyrics_lines(&chosen)
+                                .await
+                                .ok()
+                                .filter(|lines| !lines.is_empty());
+                            sender
+                                .send(Action::ApplyLyricsOverride(si, Some(chosen), lines))
+                                .await
+                                .ok();
+                        })
+                    });
+                });
+            }
+            Action::LyricsClear(si) => {
+                if crate::local_music::is_local(&si.song_url) {
+                    crate::local_music::remove_net_match(si.id);
+                    crate::local_music::remove_net_lyric(si.id);
+                } else {
+                    ncmapi.remove_lyric_cache(&si);
+                }
+                LAST_LYRICS_ID.store(0, Ordering::Relaxed);
+                NO_LOCAL_LYRICS_ID.store(0, Ordering::Relaxed);
+                let sender = imp.sender.clone();
+                sender.try_send(Action::LoadLyrics(si)).ok();
+            }
+            Action::ApplyLyricsOverride(si, chosen, lines) => {
+                let sender = imp.sender.clone();
+                let local = crate::local_music::is_local(&si.song_url);
+                match (chosen, lines) {
+                    (Some(matched), Some(lines)) => {
+                        if local {
+                            crate::local_music::save_net_match(si.id, &matched);
+                            crate::local_music::save_net_lyric(si.id, &lines);
+                            if !matched.pic_url.is_empty() {
+                                // 会刷新封面并重置歌词区，必须先于 update_lyrics
+                                window.apply_local_meta(
+                                    si.id,
+                                    matched.album_id,
+                                    &matched.pic_url,
+                                );
+                            }
+                        } else {
+                            ncmapi.write_lyric_cache(&si, &lines);
+                        }
+                        debug!(
+                            "歌词页应用歌词: {} - {}（{} 行）",
+                            matched.name,
+                            matched.singer,
+                            lines.len()
+                        );
+                        window.update_lyrics(lines);
+                        sender.try_send(Action::AddToast(gettext("Lyrics applied"))).ok();
+                    }
+                    (chosen, _) => {
+                        if let (true, Some(matched)) = (local, chosen) {
+                            crate::local_music::save_net_match(si.id, &matched);
+                            if !matched.pic_url.is_empty() {
+                                window.apply_local_meta(
+                                    si.id,
+                                    matched.album_id,
+                                    &matched.pic_url,
+                                );
+                            }
+                        }
+                        NO_LOCAL_LYRICS_ID.store(si.id, Ordering::Relaxed);
+                        window.update_lyrics_text(&gettext("No lyrics available"));
+                        sender.try_send(Action::AddToast(gettext("No lyrics found"))).ok();
+                    }
+                }
             }
             Action::RemoveFromPlayList(song_info) => {
                 MAINCONTEXT.spawn_local_with_priority(Priority::DEFAULT_IDLE, async move {
